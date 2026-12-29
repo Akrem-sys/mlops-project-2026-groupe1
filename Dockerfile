@@ -24,11 +24,14 @@ RUN poetry install --only main --no-ansi
 # --- Runtime ----------------------------------------------------------------
 FROM python:3.11-slim AS runtime
 
+# OMP_NUM_THREADS=1: one-row scoring is ~3x slower when OpenMP spawns a thread per core.
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    CARERETURN_ROOT=/app
+    CARERETURN_ROOT=/app \
+    DRIFT_SUMMARY_PATH=/app/reports/drift_summary.json \
+    OMP_NUM_THREADS=1
 
 RUN groupadd --system app \
     && useradd --system --gid app --create-home --shell /usr/sbin/nologin app

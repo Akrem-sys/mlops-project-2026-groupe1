@@ -10,12 +10,16 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from prometheus_client import CONTENT_TYPE_LATEST
 
 from carereturn import config
+from carereturn.api import metrics
 from carereturn.api.model_loader import (
     LoadedModel,
     ModelNotFoundError,
@@ -36,8 +40,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Load the model once at startup; keep serving (503 on /health) if it fails."""
     try:
         app.state.model = loader_from_env().load()
+        metrics.set_model_info(
+            app.state.model.model_name,
+            app.state.model.model_version,
+            app.state.model.source,
+        )
     except ModelNotFoundError as exc:
         app.state.model = None
+        metrics.MODEL_INFO.clear()
         logger.error("Model failed to load, API will answer 503: %s", exc)
     yield
     app.state.model = None
@@ -58,7 +68,12 @@ app = FastAPI(
 async def log_request_latency(request: Request, call_next):  # noqa: ANN201
     """Log every request's path, status and latency in milliseconds."""
     start = time.perf_counter()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        _record(request, status.HTTP_500_INTERNAL_SERVER_ERROR, time.perf_counter() - start)
+        raise
+    _record(request, response.status_code, time.perf_counter() - start)
     latency_ms = (time.perf_counter() - start) * 1000
     response.headers["x-process-time-ms"] = f"{latency_ms:.2f}"
     logger.info(
@@ -69,6 +84,13 @@ async def log_request_latency(request: Request, call_next):  # noqa: ANN201
         latency_ms,
     )
     return response
+
+
+def _record(request: Request, status_code: int, seconds: float) -> None:
+    """Record request metrics under the route template (scrapes are not counted)."""
+    endpoint = getattr(request.scope.get("route"), "path", "unmatched")
+    if endpoint != "/metrics":
+        metrics.observe_request(request.method, endpoint, status_code, seconds)
 
 
 def _require_model(request: Request) -> LoadedModel:
@@ -118,13 +140,21 @@ def health(request: Request) -> JSONResponse:
     )
 
 
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics() -> Response:
+    """Prometheus scrape endpoint."""
+    return Response(metrics.render(), media_type=CONTENT_TYPE_LATEST)
+
+
 @app.post("/predict", response_model=PredictionResponse)
 def predict(encounter: Encounter, request: Request) -> PredictionResponse:
     """Score a single encounter and flag it against the served threshold."""
     model = _require_model(request)
     frame = encounters_to_frame([encounter])
     risk_score = model.predict(frame)[0]
-    return _prediction(model, risk_score)
+    prediction = _prediction(model, risk_score)
+    metrics.observe_predictions(1, int(prediction.flagged))
+    return prediction
 
 
 @app.post("/predict/batch", response_model=BatchPredictResponse)
@@ -134,12 +164,17 @@ def predict_batch(batch: BatchPredictRequest, request: Request) -> BatchPredictR
     frame = encounters_to_frame(batch.encounters)
     scores = model.predict(frame)
     predictions = [_prediction(model, score) for score in scores]
+    metrics.observe_predictions(len(predictions), sum(p.flagged for p in predictions))
     return BatchPredictResponse(
         predictions=predictions,
         count=len(predictions),
         model_name=model.model_name,
         model_version=model.model_version,
     )
+
+
+# Web interface. Mounted last so that the API routes above take precedence.
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="ui")
 
 
 if __name__ == "__main__":

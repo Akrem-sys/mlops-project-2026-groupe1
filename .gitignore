@@ -26,3 +26,9 @@ mlflow.db
 .idea/
 .vscode/
 .playwright-mcp/
+
+# Generated drift report (large HTML; rebuild with monitoring.simulate)
+reports/drift_report.html
+
+# Blue/Green runtime state
+deploy/state/

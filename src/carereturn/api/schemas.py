@@ -7,7 +7,7 @@ contract of the served model. Any drift between this schema and
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,6 +30,10 @@ MaxGluSerum = Literal["None", "Norm", ">200", ">300"]
 Insulin = Literal["No", "Steady", "Up", "Down"]
 Change = Literal["No", "Ch"]
 DiabetesMed = Literal["No", "Yes"]
+
+MedicationStatus = Literal["No", "Steady", "Up", "Down"]
+# ICD-9 code as found in the dataset ("428", "250.83", "V57", "E909"), or "?".
+DiagnosisCode = Annotated[str, Field(pattern=r"^(\?|[VE]?\d{1,3}(\.\d{1,2})?)$")]
 
 # Administrative code ids are categorical despite being stored as integers.
 CodeId = Field(ge=1, le=100, description="Administrative code id (positive integer).")
@@ -61,10 +65,11 @@ EXAMPLE_ENCOUNTER: dict[str, int | str] = {
 class Encounter(BaseModel):
     """A single hospital stay, with exactly the `config.FEATURES` columns.
 
-    Numeric features are strict non-negative integers (bounded by values seen
-    in the dataset, with headroom); categorical features are restricted to the
-    value sets the training pipeline was built on. Unknown extra fields are
-    rejected so that silent typos cannot degrade predictions.
+    `config.OPTIONAL_FEATURES` default to missing. Numeric features are strict
+    non-negative integers (bounded by values seen in the dataset, with headroom);
+    categorical features are restricted to the value sets the training pipeline
+    was built on. Unknown extra fields are rejected so that silent typos cannot
+    degrade predictions.
     """
 
     model_config = ConfigDict(
@@ -104,6 +109,53 @@ class Encounter(BaseModel):
     change: Change = Field(description="Whether any medication was changed.")
     # `diabetesMed` keeps the dataset's original camelCase column name (contract).
     diabetesMed: DiabetesMed = Field(description="Whether a diabetes medication was prescribed.")  # noqa: N815
+
+    # --- Optional features (config.OPTIONAL_FEATURES, in order); omit if unknown ---
+    diag_1: DiagnosisCode | None = Field(default=None, description="Primary ICD-9 diagnosis.")
+    diag_2: DiagnosisCode | None = Field(default=None, description="Secondary ICD-9 diagnosis.")
+    diag_3: DiagnosisCode | None = Field(default=None, description="Additional ICD-9 diagnosis.")
+    medical_specialty: str | None = Field(
+        default=None, max_length=80, description="Specialty of the admitting physician."
+    )
+    # Diabetes medication status during the stay (dataset column names).
+    metformin: MedicationStatus | None = None
+    repaglinide: MedicationStatus | None = None
+    nateglinide: MedicationStatus | None = None
+    chlorpropamide: MedicationStatus | None = None
+    glimepiride: MedicationStatus | None = None
+    glipizide: MedicationStatus | None = None
+    glyburide: MedicationStatus | None = None
+    pioglitazone: MedicationStatus | None = None
+    rosiglitazone: MedicationStatus | None = None
+    acarbose: MedicationStatus | None = None
+
+    # --- Earlier inpatient stays of the same patient (config.HISTORY_FEATURES) ---
+    # "Previous" means the latest stay before this one. Omit whatever is unknown;
+    # send prior_encounters=0 only when the patient is known to have none.
+    prior_encounters: int | None = Field(
+        default=None, ge=0, le=100, description="Number of earlier recorded inpatient stays."
+    )
+    prev_time_in_hospital: int | None = Field(
+        default=None, ge=1, le=30, description="Days of the previous stay."
+    )
+    prev_num_medications: int | None = Field(
+        default=None, ge=0, le=100, description="Medications during the previous stay."
+    )
+    prev_number_diagnoses: int | None = Field(
+        default=None, ge=0, le=20, description="Diagnoses recorded for the previous stay."
+    )
+    prev_discharge_disposition_id: int | None = Field(
+        default=None, ge=1, le=100, description="Discharge code of the previous stay."
+    )
+    prev_diag_1: DiagnosisCode | None = Field(
+        default=None, description="Primary ICD-9 diagnosis of the previous stay."
+    )
+    prior_mean_time_in_hospital: float | None = Field(
+        default=None, ge=1, le=30, description="Mean length of all earlier stays, in days."
+    )
+    prior_emergency_admissions: int | None = Field(
+        default=None, ge=0, le=100, description="Earlier stays with emergency admission type."
+    )
 
 
 class PredictionResponse(BaseModel):

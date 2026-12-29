@@ -6,14 +6,17 @@ services:
     image: carereturn-api:latest
     container_name: carereturn-api
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8000}:8000"
     environment:
       CARERETURN_ROOT: /app
       MODEL_PATH: /app/models/model.joblib
       MODEL_META_PATH: /app/models/model_meta.json
+      DRIFT_SUMMARY_PATH: /app/reports/drift_summary.json
     volumes:
       # Artifacts produced by the training pipeline; read-only for the API.
       - ./models:/app/models:ro
+      # Drift summary written by the monitoring job, exposed on /metrics.
+      - ./reports:/app/reports:ro
     healthcheck:
       test:
         [

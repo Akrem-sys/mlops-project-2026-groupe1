@@ -28,6 +28,9 @@ reports/
 dvc.yaml
 params.yaml
 tests/
+deploy/
+scripts/
+presentation/
 .pre-commit-config.yaml
 docker-compose.yml
 Dockerfile

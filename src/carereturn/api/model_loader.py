@@ -3,6 +3,9 @@
 The loader resolves artifact paths from the `MODEL_PATH` / `MODEL_META_PATH`
 environment variables, falling back to the shared defaults in
 `carereturn.config` (`models/model.joblib`, `models/model_meta.json`).
+
+With `MODEL_SOURCE=registry` the model carrying the `champion` alias in the
+MLflow Model Registry (`MLFLOW_TRACKING_URI`) is served instead.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,6 +37,7 @@ class LoadedModel:
 
     pipeline: Any
     meta: dict[str, Any]
+    source: str = "file"
 
     @property
     def model_name(self) -> str:
@@ -134,8 +139,78 @@ class ModelLoader:
         return LoadedModel(pipeline=pipeline, meta=meta)
 
 
-def loader_from_env() -> ModelLoader:
-    """Build a `ModelLoader` from MODEL_PATH / MODEL_META_PATH (config defaults)."""
+class RegistryModelLoader:
+    """Load the model behind a registry alias; its threshold is a param of its run."""
+
+    def __init__(
+        self,
+        tracking_uri: str,
+        model_name: str = config.REGISTERED_MODEL_NAME,
+        alias: str = "champion",
+    ) -> None:
+        self.tracking_uri = tracking_uri
+        self.model_name = model_name
+        self.alias = alias
+
+    def load(self) -> LoadedModel:
+        """Resolve the alias, then load that exact version and its threshold.
+
+        Raises:
+            ModelNotFoundError: If the registry, alias, run, `threshold` param or
+                model artifact cannot be read.
+
+        """
+        try:
+            # Imported lazily: the default file mode does not need MLflow.
+            import mlflow
+            import mlflow.sklearn
+
+            mlflow.set_tracking_uri(self.tracking_uri)
+            client = mlflow.MlflowClient(self.tracking_uri, registry_uri=self.tracking_uri)
+            version = client.get_model_version_by_alias(self.model_name, self.alias)
+            threshold = float(client.get_run(version.run_id).data.params["threshold"])
+            if not 0.0 <= threshold <= 1.0:
+                raise ValueError(f"threshold {threshold} is outside [0, 1]")
+            # MLflow writes next to what it downloads: keep the artifact store read-only.
+            with tempfile.TemporaryDirectory() as download_dir:
+                pipeline = mlflow.sklearn.load_model(
+                    f"models:/{self.model_name}/{version.version}", dst_path=download_dir
+                )
+        except Exception as exc:
+            msg = (
+                f"Failed to load '{self.model_name}@{self.alias}' from the MLflow registry: {exc!r}"
+            )
+            raise ModelNotFoundError(msg) from exc
+
+        logger.info(
+            "Loaded registry model '%s' v%s (threshold=%.3f)",
+            self.model_name,
+            version.version,
+            threshold,
+        )
+        meta = {
+            "model_name": self.model_name,
+            "model_version": str(version.version),
+            "threshold": threshold,
+            "mlflow_run_id": version.run_id,
+        }
+        return LoadedModel(pipeline=pipeline, meta=meta, source="registry")
+
+
+def loader_from_env() -> ModelLoader | RegistryModelLoader:
+    """Build the loader selected by MODEL_SOURCE (`file` by default, or `registry`).
+
+    Raises:
+        ModelNotFoundError: If MODEL_SOURCE has an unknown value.
+
+    """
+    source = os.environ.get("MODEL_SOURCE") or "file"
+    if source == "registry":
+        return RegistryModelLoader(
+            os.environ.get("MLFLOW_TRACKING_URI") or config.MLFLOW_TRACKING_URI
+        )
+    if source != "file":
+        raise ModelNotFoundError(f"Unknown MODEL_SOURCE '{source}' (use 'file' or 'registry').")
     model_path = os.environ.get("MODEL_PATH", str(config.MODEL_FILE))
     meta_path = os.environ.get("MODEL_META_PATH", str(config.MODEL_META_FILE))
     return ModelLoader(model_path, meta_path)

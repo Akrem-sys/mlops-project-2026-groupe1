@@ -83,7 +83,7 @@ def make_synthetic_frame(n_rows: int = 240, seed: int = 0) -> pd.DataFrame:
             "diabetesMed": rng.choice(DIABETESMED_VALUES, n_rows),
         }
     )
-    return frame[config.FEATURES]
+    return frame.reindex(columns=config.FEATURES, fill_value="No")
 
 
 def make_targets(frame: pd.DataFrame, seed: int = 1) -> np.ndarray:
@@ -210,6 +210,33 @@ def test_predict_accepts_code_id_outside_training_levels(client):
     payload = VALID_PAYLOAD | {"admission_type_id": 99}
     response = client.post("/predict", json=payload)
     assert response.status_code == 200
+
+
+def test_predict_accepts_optional_fields(client):
+    payload = VALID_PAYLOAD | {
+        "diag_1": "250.83",
+        "diag_2": "V57",
+        "diag_3": None,
+        "medical_specialty": "Cardiology",
+        "metformin": "Up",
+        "prior_encounters": 2,
+        "prev_diag_1": "428",
+        "prior_mean_time_in_hospital": 3.5,
+    }
+    assert client.post("/predict", json=payload).status_code == 200
+
+
+def test_optional_fields_default_to_missing():
+    encounter = Encounter(**VALID_PAYLOAD)
+    assert all(
+        getattr(encounter, name) is None
+        for name in config.OPTIONAL_FEATURES + config.HISTORY_FEATURES
+    )
+
+
+@pytest.mark.parametrize("field, value", [("diag_1", "diabetes"), ("metformin", "Sometimes")])
+def test_predict_invalid_optional_value_returns_422(client, field, value):
+    assert client.post("/predict", json=VALID_PAYLOAD | {field: value}).status_code == 422
 
 
 def test_predict_missing_field_returns_422(client):

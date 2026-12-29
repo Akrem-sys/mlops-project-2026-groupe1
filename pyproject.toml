@@ -21,6 +21,12 @@ requests = "^2.32"
 fastapi = ">=0.115"
 uvicorn = { extras = ["standard"], version = ">=0.30" }
 pydantic = "^2.7"
+prometheus-client = "^0.27.0"
+
+# Orchestration and monitoring: needed for pipelines, kept out of the API image.
+[tool.poetry.group.ops.dependencies]
+prefect = "^3"
+evidently = "^0.7.23"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.2"
@@ -31,6 +37,8 @@ mypy = "^1.10"
 pre-commit = "^3.7"
 types-pyyaml = "*"
 types-requests = "*"
+dvc = "^3.68.0"
+dvc-s3 = "^3.3"
 
 [build-system]
 requires = ["poetry-core>=1.8"]
