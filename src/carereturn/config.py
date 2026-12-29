@@ -52,6 +52,25 @@ NUMERIC_FEATURES = [
     "number_inpatient",
     "number_diagnoses",
 ]
+DIAG_FEATURES = ["diag_1", "diag_2", "diag_3"]
+# Non-insulin medication columns with enough use to matter. Combination drugs are
+# omitted: they are almost never prescribed and their names are not valid identifiers.
+MEDICATION_FEATURES = [
+    "metformin",
+    "repaglinide",
+    "nateglinide",
+    "chlorpropamide",
+    "glimepiride",
+    "glipizide",
+    "glyburide",
+    "pioglitazone",
+    "rosiglitazone",
+    "acarbose",
+]
+# Added after the baseline: optional at serving time (missing values are handled).
+OPTIONAL_FEATURES = [*DIAG_FEATURES, "medical_specialty", *MEDICATION_FEATURES]
+PRIOR_VISIT_FEATURES = ["number_outpatient", "number_emergency", "number_inpatient"]
+
 CATEGORICAL_FEATURES = [
     "age",
     "admission_type_id",
@@ -62,8 +81,24 @@ CATEGORICAL_FEATURES = [
     "insulin",
     "change",
     "diabetesMed",
+    *OPTIONAL_FEATURES,
 ]
-FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES
+# Facts about the same patient's earlier inpatient stays, all known at discharge of
+# the current stay. No readmission labels. Optional at serving time.
+HISTORY_FEATURES = [
+    "prior_encounters",
+    "prev_time_in_hospital",
+    "prev_num_medications",
+    "prev_number_diagnoses",
+    "prev_discharge_disposition_id",
+    "prev_diag_1",
+    "prior_mean_time_in_hospital",
+    "prior_emergency_admissions",
+]
+FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES + HISTORY_FEATURES
+# High-information codes that are additionally target-encoded inside the pipeline.
+TARGET_ENCODED_FEATURES = [*DIAG_FEATURES, "medical_specialty", "discharge_disposition_id"]
+EMERGENCY_ADMISSION_TYPE = 1
 
 # Administrative code columns are categorical even though stored as integers.
 CODE_COLUMNS = ["admission_type_id", "admission_source_id", "discharge_disposition_id"]

@@ -14,7 +14,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from carereturn.config import FEATURES, ID_COLUMNS, TARGET
+from carereturn.config import (
+    FEATURES,
+    HISTORY_FEATURES,
+    ID_COLUMNS,
+    MEDICATION_FEATURES,
+    OPTIONAL_FEATURES,
+    TARGET,
+)
 
 AGE_BANDS = ["[30-60)", "[60-70)", "[70-80)", "[80-90)"]
 AGE_EFFECTS = {"[30-60)": 0.0, "[60-70)": 0.4, "[70-80)": 0.8, "[80-90)": 1.2}
@@ -76,9 +83,23 @@ def build_dataset(n_rows: int = 600, seed: int = 0) -> pd.DataFrame:
             "insulin": rng.choice(INSULIN_VALUES, size=n_rows),
             "change": rng.choice(["No", "Ch"], size=n_rows),
             "diabetesMed": rng.choice(["Yes", "No"], size=n_rows, p=[0.7, 0.3]),
+            "diag_1": rng.choice(["428", "250.83", "V57", "486"], size=n_rows),
+            "diag_2": rng.choice(["401", "276", "E909"], size=n_rows),
+            "diag_3": rng.choice(["250", "780"], size=n_rows),
+            "medical_specialty": rng.choice(["Cardiology", "InternalMedicine"], size=n_rows),
+            **{name: rng.choice(["No", "Steady"], size=n_rows) for name in MEDICATION_FEATURES},
+            "prior_encounters": rng.integers(0, 3, size=n_rows),
+            "prev_time_in_hospital": rng.integers(1, 14, size=n_rows),
+            "prev_num_medications": rng.integers(1, 30, size=n_rows),
+            "prev_number_diagnoses": rng.integers(1, 10, size=n_rows),
+            "prev_discharge_disposition_id": rng.choice([1, 3, 6], size=n_rows),
+            "prev_diag_1": rng.choice(["428", "486"], size=n_rows),
+            "prior_mean_time_in_hospital": rng.uniform(1, 14, size=n_rows),
+            "prior_emergency_admissions": rng.integers(0, 3, size=n_rows),
             "target": target.astype(int),
         }
     )
+    assert set(OPTIONAL_FEATURES + HISTORY_FEATURES) <= set(frame.columns)
 
     # Inject NaNs in numerics (~3%) and categoricals (~5%).
     numeric_columns = set(frame.select_dtypes(include=[np.number]).columns)

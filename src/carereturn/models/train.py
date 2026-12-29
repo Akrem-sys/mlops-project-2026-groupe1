@@ -2,8 +2,11 @@
 
 Usage: ``python -m carereturn.models.train``.
 
-Candidates (dummy, logistic regression, random forest) are fit on the train
-split, evaluated on the validation split, and the best by average precision
+Candidates (dummy, logistic regression, random forest, histogram gradient
+boosting) are fit on the train split. Hyperparameter grids are searched on the
+validation split, each family's best setting is probability-calibrated using
+patient-grouped cross-validation inside the train split, and the best by average
+precision
 (ties broken by recall@k) is saved with a decision threshold matching the
 follow-up budget. The champion is only registered in the MLflow Model
 Registry when it beats the dummy baseline on average precision.
@@ -23,10 +26,15 @@ import mlflow
 import mlflow.sklearn
 import pandas as pd
 from mlflow.models import infer_signature
+from sklearn.base import clone
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.dummy import DummyClassifier
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score
+from sklearn.model_selection import ParameterGrid, StratifiedGroupKFold
 from sklearn.pipeline import Pipeline
+from threadpoolctl import threadpool_limits
 
 from carereturn import config
 from carereturn.models.features import build_pipeline
@@ -35,6 +43,7 @@ from carereturn.models.metrics import (
     plot_calibration,
     plot_pr_curve,
     plot_roc_curve,
+    recall_at_k,
     threshold_for_budget,
 )
 from carereturn.models.tracking import make_client, provenance_params, setup_mlflow
@@ -47,6 +56,7 @@ ESTIMATOR_FACTORIES: Mapping[str, type] = {
     "dummy": DummyClassifier,
     "logreg": LogisticRegression,
     "random_forest": RandomForestClassifier,
+    "hist_gradient_boosting": HistGradientBoostingClassifier,
 }
 
 
@@ -72,8 +82,79 @@ def _build_estimators(models_params: Mapping[str, Mapping[str, Any]], seed: int)
             raise ValueError(
                 f"Unknown model '{name}' in params.yaml; supported: {sorted(ESTIMATOR_FACTORIES)}"
             )
-        estimators[name] = factory(**dict(hyperparams), random_state=seed)
+        fixed = {key: value for key, value in hyperparams.items() if key != "grid"}
+        estimators[name] = factory(**fixed, random_state=seed)
     return estimators
+
+
+def _tune(
+    estimator: Any,
+    grid: Mapping[str, list[Any]],
+    train: tuple[pd.DataFrame, pd.Series],
+    val: tuple[pd.DataFrame, pd.Series],
+    budget_fraction: float,
+) -> tuple[Any, dict[str, Any], list[dict[str, Any]]]:
+    """Pick the grid point with the best validation AP (ties by recall@k).
+
+    Args:
+        estimator: Unfitted estimator holding the fixed hyperparameters.
+        grid: Hyperparameter name to candidate values (empty means no search).
+        train: Training features and labels.
+        val: Validation features and labels.
+        budget_fraction: Follow-up budget used for recall@k.
+
+    Returns:
+        The unfitted best estimator, its grid values and the search trace.
+
+    """
+    if not grid:
+        return estimator, {}, []
+    trace: list[dict[str, Any]] = []
+    for point in ParameterGrid(dict(grid)):
+        pipeline = build_pipeline(clone(estimator).set_params(**point)).fit(*train)
+        scores = pipeline.predict_proba(val[0])[:, 1]
+        trace.append(
+            {
+                "params": point,
+                "average_precision": float(average_precision_score(val[1], scores)),
+                "recall_at_k": recall_at_k(val[1], scores, budget_fraction),
+            }
+        )
+    best = max(trace, key=lambda row: (row["average_precision"], row["recall_at_k"]))
+    return clone(estimator).set_params(**best["params"]), best["params"], trace
+
+
+def _fit_calibrated(
+    pipeline: Pipeline,
+    frame: pd.DataFrame,
+    seed: int,
+    method: str,
+    n_splits: int,
+) -> CalibratedClassifierCV:
+    """Fit a pipeline on train with patient-grouped cross-validated calibration.
+
+    The calibrator is learned on out-of-fold train scores, then the pipeline is
+    refit on the whole train split (``ensemble=False``). Sigmoid calibration is
+    monotonic, so the ranking of the refit pipeline is preserved.
+
+    Args:
+        pipeline: Unfitted preprocessing and classifier pipeline.
+        frame: Train split including ``patient_nbr``.
+        seed: Fold shuffling seed.
+        method: ``"sigmoid"`` or ``"isotonic"``.
+        n_splits: Number of folds.
+
+    Returns:
+        The fitted calibrated model.
+
+    """
+    x, y = frame[config.FEATURES], frame[config.TARGET].astype(int)
+    splitter = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+    folds = list(splitter.split(x, y, frame["patient_nbr"]))
+    model = CalibratedClassifierCV(pipeline, method=method, cv=folds, ensemble=False)
+    model.fit(x, y)
+    model.cv = n_splits  # do not serialize the fold indices with the model
+    return model
 
 
 def _load_split(path: Path) -> pd.DataFrame:
@@ -140,6 +221,7 @@ def _flatten_metrics(prefix: str, metrics: Mapping[str, Any]) -> dict[str, float
     return flat
 
 
+@threadpool_limits.wrap(limits=1, user_api="openmp")  # oversubscription stalls boosting
 def run_training(
     *,
     train_file: Path = config.SPLIT_FILES["train"],
@@ -195,14 +277,36 @@ def run_training(
     git_commit = provenance.get("git_commit", "unknown")
 
     estimators = _build_estimators(models_params, seed)
-    fitted: dict[str, Pipeline] = {}
+    fitted: dict[str, Any] = {}
+    searches: dict[str, list[dict[str, Any]]] = {}
+    best_params: dict[str, dict[str, Any]] = {}
+    calibration = {"method": "sigmoid", "cv": 5, **train_params.get("calibration", {})}
     candidate_metrics: dict[str, dict[str, Any]] = {}
     run_ids: dict[str, str] = {}
 
     for name, estimator in estimators.items():
         LOGGER.info("Training candidate '%s'", name)
-        pipeline = build_pipeline(estimator)
-        pipeline.fit(X_train, y_train)
+        estimator, chosen, searches[name] = _tune(
+            estimator,
+            models_params[name].get("grid", {}),
+            (X_train, y_train),
+            (X_val, y_val),
+            budget_fraction,
+        )
+        best_params[name] = {
+            **{key: value for key, value in models_params[name].items() if key != "grid"},
+            **chosen,
+        }
+        if name == "dummy":
+            pipeline = build_pipeline(estimator).fit(X_train, y_train)
+        else:
+            pipeline = _fit_calibrated(
+                build_pipeline(estimator),
+                train_frame,
+                seed,
+                str(calibration["method"]),
+                int(calibration["cv"]),
+            )
         fitted[name] = pipeline
 
         val_scores = pipeline.predict_proba(X_val)[:, 1]
@@ -230,9 +334,10 @@ def run_training(
             experiment_id=experiment_id,
             tags={"stage": "train", "candidate": name, "git_commit": git_commit},
         ) as run:
-            candidate_params = {
-                f"{name}_{key}": value for key, value in models_params.get(name, {}).items()
-            }
+            candidate_params = {f"{name}_{key}": value for key, value in best_params[name].items()}
+            if name != "dummy":
+                candidate_params["calibration_method"] = calibration["method"]
+                candidate_params["calibration_cv"] = calibration["cv"]
             mlflow.log_params(
                 {
                     "model": name,
@@ -332,6 +437,9 @@ def run_training(
             "beats_dummy": beats_dummy,
         },
         "candidates": candidate_metrics,
+        "best_params": best_params,
+        "grid_search": searches,
+        "calibration": calibration,
         "selected_at_threshold": final_metrics,
     }
     val_metrics_file.parent.mkdir(parents=True, exist_ok=True)
