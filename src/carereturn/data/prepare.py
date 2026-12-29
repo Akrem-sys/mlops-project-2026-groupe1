@@ -14,8 +14,10 @@ import pandas as pd
 from carereturn.config import (
     COHORT_FILE,
     DATA_VALIDATION_FILE,
+    EMERGENCY_ADMISSION_TYPE,
     EXCLUDED_DISCHARGE_CODES,
     FEATURES,
+    HISTORY_FEATURES,
     ID_COLUMNS,
     POSITIVE_LABEL,
     RAW_DATA_FILE,
@@ -25,6 +27,45 @@ from carereturn.config import (
 from carereturn.data.io import read_json_report, read_raw, write_parquet
 
 logger = logging.getLogger(__name__)
+
+
+def add_patient_history(frame: pd.DataFrame) -> pd.DataFrame:
+    """Add ``HISTORY_FEATURES`` from each patient's earlier stays.
+
+    Assumption: ``encounter_id`` increases with admission time (the source has no
+    dates). On the train and validation patients the age band rises far more
+    often than it falls in that order, and only 1.6% of non-last stays are
+    labelled as never readmitted, so the order is mostly but not strictly right.
+
+    Only attributes of earlier stays are used, never ``readmitted``.
+
+    Args:
+        frame: Raw encounters of all dispositions, one row per stay.
+
+    Returns:
+        A copy of ``frame``, in the same row order, with the history columns.
+        ``prior_encounters`` is 0 for a first stay; the other columns are NaN.
+
+    """
+    ordered = frame.sort_values(["patient_nbr", "encounter_id"])
+    patient = ordered["patient_nbr"]
+    groups = ordered.groupby("patient_nbr", sort=False)
+    prior = groups.cumcount()
+    emergency = (ordered["admission_type_id"] == EMERGENCY_ADMISSION_TYPE).astype(int)
+    stay_total = groups["time_in_hospital"].cumsum() - ordered["time_in_hospital"]
+    history = pd.DataFrame(
+        {
+            "prior_encounters": prior,
+            "prev_time_in_hospital": groups["time_in_hospital"].shift(),
+            "prev_num_medications": groups["num_medications"].shift(),
+            "prev_number_diagnoses": groups["number_diagnoses"].shift(),
+            "prev_discharge_disposition_id": groups["discharge_disposition_id"].shift(),
+            "prev_diag_1": groups["diag_1"].shift(),
+            "prior_mean_time_in_hospital": stay_total / prior.where(prior > 0),
+            "prior_emergency_admissions": emergency.groupby(patient).cumsum() - emergency,
+        }
+    )
+    return frame.assign(**{name: history[name] for name in HISTORY_FEATURES})
 
 
 def prepare_cohort(frame: pd.DataFrame) -> pd.DataFrame:
@@ -47,13 +88,14 @@ def prepare_cohort(frame: pd.DataFrame) -> pd.DataFrame:
 
     """
     keep = ID_COLUMNS + FEATURES + [TARGET]
-    missing = [column for column in keep if column != TARGET and column not in frame.columns]
+    derived = {TARGET, *HISTORY_FEATURES}
+    missing = [column for column in keep if column not in derived and column not in frame.columns]
     if missing:
         raise ValueError(f"Input frame is missing required column(s): {missing}")
 
     initial_rows = len(frame)
     excluded = frame["discharge_disposition_id"].isin(EXCLUDED_DISCHARGE_CODES)
-    cohort = frame.loc[~excluded].copy()
+    cohort = add_patient_history(frame).loc[~excluded].copy()
     cohort[TARGET] = (cohort[TARGET_SOURCE] == POSITIVE_LABEL).astype(int)
     cohort = cohort[keep].reset_index(drop=True)
     logger.info(

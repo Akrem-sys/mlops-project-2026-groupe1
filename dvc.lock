@@ -35,26 +35,30 @@ stages:
       hash: md5
       md5: 5d51b5f1e3f021e3fc4c865ed75bfb87
       size: 705
+    - path: src/carereturn/config.py
+      hash: md5
+      md5: 9ed4fb0578b3a074f4527e0b34c611ce
+      size: 4217
     - path: src/carereturn/data/io.py
       hash: md5
       md5: fd733f000d4c7e25e90661100619825e
       size: 4565
     - path: src/carereturn/data/prepare.py
       hash: md5
-      md5: 6c2e5399b321f78398344bc76d7e1f79
-      size: 2990
+      md5: 67ee1a2f3cab9d2a469d15eca16cb79a
+      size: 4946
     outs:
     - path: data/interim/cohort.parquet
       hash: md5
-      md5: d79b421de2587ebd71aac48f0e5f1163
-      size: 2014867
+      md5: f9f72dd2bde370dc510ad5054012c8d9
+      size: 2873012
   split:
     cmd: python -m carereturn.data.split
     deps:
     - path: data/interim/cohort.parquet
       hash: md5
-      md5: d79b421de2587ebd71aac48f0e5f1163
-      size: 2014867
+      md5: f9f72dd2bde370dc510ad5054012c8d9
+      size: 2873012
     - path: src/carereturn/data/split.py
       hash: md5
       md5: cd740fae7ec2acfdd90347bfa07a333a
@@ -69,16 +73,16 @@ stages:
     outs:
     - path: data/processed/test.parquet
       hash: md5
-      md5: 9a7a87fea6a09dcbe73b633707065c66
-      size: 409915
+      md5: 589e23946bdd42e230d5df5b8d61305a
+      size: 598161
     - path: data/processed/train.parquet
       hash: md5
-      md5: 3a65b5195c38031df8c31ae4ef4085d5
-      size: 1198054
+      md5: b288eaa1efcbabc359c2fadbd26a5cf4
+      size: 1721386
     - path: data/processed/val.parquet
       hash: md5
-      md5: 18b00ad1b8780b62441eaecccd5983ba
-      size: 407034
+      md5: 541c56c942a9b34bda2e2e28d69b0ed1
+      size: 595733
     - path: reports/split_summary.json
       hash: md5
       md5: 8b4e59f4bc83955bbc64dfb85bae391d
@@ -88,75 +92,108 @@ stages:
     deps:
     - path: data/processed/train.parquet
       hash: md5
-      md5: 3a65b5195c38031df8c31ae4ef4085d5
-      size: 1198054
+      md5: b288eaa1efcbabc359c2fadbd26a5cf4
+      size: 1721386
     - path: data/processed/val.parquet
       hash: md5
-      md5: 18b00ad1b8780b62441eaecccd5983ba
-      size: 407034
+      md5: 541c56c942a9b34bda2e2e28d69b0ed1
+      size: 595733
+    - path: src/carereturn/config.py
+      hash: md5
+      md5: 9ed4fb0578b3a074f4527e0b34c611ce
+      size: 4217
     - path: src/carereturn/models
       hash: md5
-      md5: 54253c92b2925be040ef5620f5c2b48b.dir
-      size: 104849
+      md5: 133362de659f9e829559c4c301df34cc.dir
+      size: 125183
       nfiles: 12
     params:
       params.yaml:
         seed: 42
         train:
           budget_fraction: 0.2
+          calibration:
+            method: sigmoid
+            cv: 5
           models:
             dummy:
               strategy: prior
             logreg:
-              C: 1.0
               class_weight: balanced
               max_iter: 2000
+              grid:
+                C:
+                - 0.03
+                - 0.1
+                - 1.0
             random_forest:
               n_estimators: 300
-              max_depth: 12
-              min_samples_leaf: 20
               class_weight: balanced_subsample
               n_jobs: -1
+              grid:
+                max_depth:
+                - 12
+                - 18
+                min_samples_leaf:
+                - 10
+                - 20
+                - 50
+            hist_gradient_boosting:
+              l2_regularization: 1.0
+              early_stopping: false
+              grid:
+                max_iter:
+                - 300
+                - 800
+                learning_rate:
+                - 0.015
+                - 0.03
+                max_leaf_nodes:
+                - 7
+                - 15
+                min_samples_leaf:
+                - 100
+                - 200
     outs:
     - path: models/model.joblib
       hash: md5
-      md5: fe4930d6ab6664ca6a0b2eabcb349ef4
-      size: 18373883
+      md5: c09542a1ed0237b8c62b8a17aa5d8dde
+      size: 1595059
     - path: models/model_meta.json
       hash: md5
-      md5: 91b72300d3a39fd45af3d3492e28ffed
-      size: 1216
+      md5: 4f16da2ce8eee38a042ba4fa720ce6bb
+      size: 1715
     - path: reports/val_metrics.json
       hash: md5
-      md5: 19cd7200c650f27b156909ece3d86a8a
-      size: 2366
+      md5: 947dee8cd5b0124ff6f2eeb2432da631
+      size: 9539
   evaluate:
     cmd: python -m carereturn.models.evaluate
     deps:
     - path: data/processed/test.parquet
       hash: md5
-      md5: 9a7a87fea6a09dcbe73b633707065c66
-      size: 409915
+      md5: 589e23946bdd42e230d5df5b8d61305a
+      size: 598161
     - path: models/model.joblib
       hash: md5
-      md5: fe4930d6ab6664ca6a0b2eabcb349ef4
-      size: 18373883
+      md5: c09542a1ed0237b8c62b8a17aa5d8dde
+      size: 1595059
     - path: models/model_meta.json
       hash: md5
-      md5: 91b72300d3a39fd45af3d3492e28ffed
-      size: 1216
+      md5: 4f16da2ce8eee38a042ba4fa720ce6bb
+      size: 1715
     - path: src/carereturn/models
       hash: md5
-      md5: 54253c92b2925be040ef5620f5c2b48b.dir
-      size: 104849
+      md5: 133362de659f9e829559c4c301df34cc.dir
+      size: 125183
       nfiles: 12
     outs:
     - path: reports/figures
       hash: md5
-      md5: 8cd554e08edf5dc0535399b46ccf1d46.dir
-      size: 131032
+      md5: f412a442accaf47a9dae6a7bc2958525.dir
+      size: 131659
       nfiles: 4
     - path: reports/test_metrics.json
       hash: md5
-      md5: a87046837e52173a357c396b4ae83741
-      size: 1831
+      md5: 2009b7610db4ede5b69463234dd2002a
+      size: 1842

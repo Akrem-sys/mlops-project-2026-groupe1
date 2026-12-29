@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from carereturn.config import FEATURES, ID_COLUMNS, TARGET_SOURCE
+from carereturn.config import FEATURES, HISTORY_FEATURES, ID_COLUMNS, TARGET_SOURCE
 from carereturn.data.io import read_code_mappings, read_raw
 from carereturn.data.validate import (
     EXPECTED_RAW_COLUMNS,
@@ -18,7 +18,8 @@ from carereturn.data.validate import (
 def test_expected_columns_cover_config_contract():
     assert len(EXPECTED_RAW_COLUMNS) == 50
     assert len(set(EXPECTED_RAW_COLUMNS)) == 50
-    assert set(ID_COLUMNS + FEATURES + [TARGET_SOURCE]) <= set(EXPECTED_RAW_COLUMNS)
+    raw_features = set(FEATURES) - set(HISTORY_FEATURES)  # history is derived in prepare
+    assert set(ID_COLUMNS) | raw_features | {TARGET_SOURCE} <= set(EXPECTED_RAW_COLUMNS)
 
 
 def test_numeric_ranges_cover_all_numeric_features():
