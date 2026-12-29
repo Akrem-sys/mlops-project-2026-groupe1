@@ -111,6 +111,7 @@ réentraînement `approved-retraining` avec approbation humaine (voir `docs/PREF
 ## Revue et soutenance
 
 - Revue de code par workstream : `docs/REVIEWS.md` (Ghada KHCHIMI, Wissem ZAOUGA, Akrem ELOUER).
+- Preuves CI et rapport CML : `docs/CI_EVIDENCE.md`, `reports/cml_report.md`.
 - Préparation de la soutenance (pipeline, cibles manquées, hypothèse historique) : `presentation/DEFENSE_PREP.md`.
 
 ## Structure
